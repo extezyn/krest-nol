@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
 
 class Player {
@@ -43,14 +45,14 @@ class BattleshipGame {
 
   BattleshipGame(this.isPlayerVsPlayer);
 
-  void startGame() {
+  Future<void> startGame() async {
     print('========================================');
     print('|           МОРСКОЙ БОЙ               |');
     print('========================================');
 
     setupPlayers();
     setupShips();
-    gameLoop();
+    await gameLoop();
   }
 
   void setupPlayers() {
@@ -133,7 +135,7 @@ class BattleshipGame {
     }
   }
 
-  void gameLoop() {
+  Future<void> gameLoop() async {
     Player currentPlayer = player1!;
     Player opponent = player2!;
 
@@ -143,15 +145,14 @@ class BattleshipGame {
       }
 
       if (currentPlayer.name == 'Бот') {
-        computerTurn(currentPlayer, opponent);
+        await computerTurn(currentPlayer, opponent);
       } else {
-        playerTurn(currentPlayer, opponent);
+        await playerTurn(currentPlayer, opponent);
       }
 
       if (checkWin(opponent)) {
         gameOver = true;
-        displayWinMessage(currentPlayer, opponent);
-        saveGameStatistics(currentPlayer, opponent);
+        await displayWinMessage(currentPlayer, opponent);
         break;
       }
 
@@ -197,53 +198,73 @@ class BattleshipGame {
     print('Потоплено: ${currentPlayer.shipsSunk}/${currentPlayer.ships.length}');
   }
 
-  void playerTurn(Player player, Player opponent) {
-    while (true) {
-      print('\nВведите координаты (A-J, 1-10):');
-      String? input = stdin.readLineSync()?.trim().toUpperCase();
+ 
 
-      if (input == null || input.isEmpty) {
-        print('Ошибка: Введите координаты!');
-        continue;
+  Future<void> playerTurn(Player player, Player opponent) async {
+
+
+    try {
+   
+      String? input = stdin.readLineSync(); 
+
+
+      if (input == null) {
+        print('Время вышло! Делаем случайный выстрел.');
+        int x, y;
+        do {
+          x = random.nextInt(10);
+          y = random.nextInt(10);
+        } while (player.enemyView[y][x] != '~');
+        processShot(player, opponent, x, y);
+        return;
       }
 
-      var result = parseCoordinates(input);
+      var result = parseCoordinates(input.toUpperCase());
       if (result == null) {
         print('Ошибка: Неверный формат! Пример: A5');
-        continue;
+        return playerTurn(player, opponent);
       }
-
-      int x = result[0];
-      int y = result[1];
-
+      int x = result[0], y = result[1];
       if (player.enemyView[y][x] != '~') {
         print('Ошибка: Вы уже стреляли в эту клетку!');
-        continue;
+        return playerTurn(player, opponent);
       }
-
       processShot(player, opponent, x, y);
-      break;
+    } catch (e) {
+     
+      rethrow;
     }
   }
 
-  void computerTurn(Player computer, Player player) {
-    print('\nБот думает...');
-    sleep(Duration(milliseconds: 800));
+  Future<List<int>> _computeShotInIsolate(List<List<String>> enemyView, List<int>? lastHit) async {
+    return await Isolate.run(() {
+      List<List<String>> fieldCopy = List.generate(10, (y) => List.from(enemyView[y]));
 
-    var target = findTarget(computer.enemyView);
+      if (lastHit != null) {
+        List<List<int>> directions = [
+          [1, 0], [-1, 0], [0, 1], [0, -1]
+        ]..shuffle();
+        for (var dir in directions) {
+          int nx = lastHit[0] + dir[0];
+          int ny = lastHit[1] + dir[1];
+          if (nx >= 0 && nx < 10 && ny >= 0 && ny < 10 && fieldCopy[ny][nx] == '~') {
+            return [nx, ny];
+          }
+        }
+      }
+      while (true) {
+        int x = Random().nextInt(10);
+        int y = Random().nextInt(10);
+        if (fieldCopy[y][x] == '~') return [x, y];
+      }
+    });
+  }
 
-    if (target != null) {
-      var shot = findSmartShot(computer.enemyView, target[0], target[1]);
-      processShot(computer, player, shot[0], shot[1]);
-    } else {
-      int x, y;
-      do {
-        x = random.nextInt(10);
-        y = random.nextInt(10);
-      } while (computer.enemyView[y][x] != '~');
-
-      processShot(computer, player, x, y);
-    }
+  Future<void> computerTurn(Player computer, Player player) async {
+    print('Бот думает... (изолят)');
+    List<int>? lastHit = findTarget(computer.enemyView);
+    List<int> shot = await _computeShotInIsolate(computer.enemyView, lastHit);
+    processShot(computer, player, shot[0], shot[1]);
   }
 
   List<int>? findTarget(List<List<String>> enemyView) {
@@ -255,32 +276,6 @@ class BattleshipGame {
       }
     }
     return null;
-  }
-
-  List<int> findSmartShot(List<List<String>> enemyView, int x, int y) {
-    List<List<int>> directions = [
-      [1, 0],
-      [-1, 0],
-      [0, 1],
-      [0, -1]
-    ];
-    directions.shuffle();
-
-    for (var dir in directions) {
-      int nx = x + dir[0];
-      int ny = y + dir[1];
-      if (nx >= 0 && nx < 10 && ny >= 0 && ny < 10 && enemyView[ny][nx] == '~') {
-        return [nx, ny];
-      }
-    }
-
-    while (true) {
-      int rx = random.nextInt(10);
-      int ry = random.nextInt(10);
-      if (enemyView[ry][rx] == '~') {
-        return [rx, ry];
-      }
-    }
   }
 
   void processShot(Player shooter, Player target, int x, int y) {
@@ -355,7 +350,7 @@ class BattleshipGame {
     return player.ships.every((ship) => ship.isSunk);
   }
 
-  void displayWinMessage(Player winner, Player loser) {
+  Future<void> displayWinMessage(Player winner, Player loser) async {
     print('\n' + '=' * 50);
     print('ИГРА ОКОНЧЕНА!');
     print('=' * 50);
@@ -368,9 +363,11 @@ class BattleshipGame {
     print('  Точность: ${loser.accuracy.toStringAsFixed(1)}%');
     print('  Потоплено кораблей: ${loser.shipsSunk}');
     print('=' * 50);
+
+    await saveGameStatistics(winner, loser);
   }
 
-  void saveGameStatistics(Player winner, Player loser) {
+  Future<void> saveGameStatistics(Player winner, Player loser) async {
     try {
       Directory statsDir = Directory('battleship_stats');
       if (!statsDir.existsSync()) {
@@ -407,7 +404,7 @@ ${loser.name} потопил:
 ${getSunkShipsDetails(winner)}
 ''';
 
-      statsFile.writeAsStringSync(content);
+      await statsFile.writeAsString(content);
       print('\nСтатистика игры сохранена в файл: ${statsFile.path}');
     } catch (e) {
       print('Ошибка при сохранении статистики: $e');
@@ -437,11 +434,12 @@ ${getSunkShipsDetails(winner)}
 }
 
 void testStatistics() {
+  sleep(Duration(seconds: 5));
   print("Тестирование функции сохранения статистики...");
-  
+
   Player winner = Player('Тестовый Победитель');
   Player loser = Player('Тестовый Проигравший');
-  
+
   winner.shotsFired = 25;
   winner.hits = 15;
   winner.shipsSunk = 5;
@@ -449,7 +447,7 @@ void testStatistics() {
     Ship('Авианосец', 5)..hits = 5,
     Ship('Линкор', 4)..hits = 4,
   ]);
-  
+
   loser.shotsFired = 30;
   loser.hits = 10;
   loser.shipsSunk = 2;
@@ -458,18 +456,27 @@ void testStatistics() {
     Ship('Линкор', 4)..hits = 0,
     Ship('Крейсер', 3)..hits = 3,
   ]);
-  
+
   BattleshipGame testGame = BattleshipGame(false);
   testGame.player1 = winner;
   testGame.player2 = loser;
   testGame.isPlayerVsPlayer = false;
-  
+
   testGame.saveGameStatistics(winner, loser);
-  
+
   print("Тест завершен! Проверьте папку 'battleship_stats' на наличие файла со статистикой.");
 }
 
-void main() {
+Future<void> demonstrateStream() async {
+  print('\nпоказываю стримы');
+  await for (int value in Stream.periodic(Duration(seconds: 1), (count) => count + 1).take(14)) {
+    print(' ыыъыъыъыъыъыъы #$value');
+  }
+  print('конец\n');
+}
+
+Future<void> main() async {
+  await demonstrateStream();
   testStatistics();
   print('Добро пожаловать в Морской бой!');
   print('\nВыберите режим игры:');
@@ -484,5 +491,5 @@ void main() {
 
   bool isPlayerVsPlayer = choice == '2';
   BattleshipGame game = BattleshipGame(isPlayerVsPlayer);
-  game.startGame();
+  await game.startGame();
 }
